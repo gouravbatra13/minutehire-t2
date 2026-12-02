@@ -7,18 +7,35 @@ import { GlobalHttpExceptionFilter } from './common/filters/http-exception.filte
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
+
   const app = await NestFactory.create(AppModule);
   const configService = app.get(ConfigService);
 
   app.setGlobalPrefix('api/v1');
 
   const frontendUrl = configService.get<string>('FRONTEND_URL');
-  const allowedOrigins = frontendUrl
-    ? frontendUrl.split(',').map((origin) => origin.trim())
-    : ['http://localhost:5173'];
+  console.log('FRONTEND_URL:', frontendUrl);
+  
+  const allowedOrigins = [
+    'http://localhost:5173',
+    'http://localhost:5174',
+    ...(frontendUrl
+      ? frontendUrl
+          .split(',')
+          .map((origin) => origin.trim().replace(/\/+$/, ''))
+          .filter(Boolean)
+      : []),
+  ];
 
-  app.enableCors({
-    origin: allowedOrigins,
+ app.enableCors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        logger.warn(`CORS blocked request from origin: ${origin}`);
+        callback(new Error(`CORS blocked for origin: ${origin}`), false);
+      }
+    },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
@@ -52,16 +69,21 @@ async function bootstrap() {
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);
+
   SwaggerModule.setup('swagger', app, document, {
     swaggerOptions: {
       persistAuthorization: true,
     },
   });
 
-  const port = parseInt(configService.get<string>('PORT', '3000'), 10);
-  await app.listen(port);
-  logger.log(`Backend running on http://localhost:${port}/api/v1`);
-  logger.log(`Swagger docs available at http://localhost:${port}/swagger`);
+  const port = Number(configService.get<string>('PORT')) || 3000;
+
+  await app.listen(port, '0.0.0.0');
+
+  logger.log(`Backend running on port ${port}`);
+  logger.log(`API base path: /api/v1`);
+  logger.log(`Swagger available at /swagger`);
+  logger.log(`Allowed frontend origins: ${allowedOrigins.join(', ')}`);
 }
 
 bootstrap();
