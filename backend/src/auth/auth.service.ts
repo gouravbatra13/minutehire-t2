@@ -27,7 +27,22 @@ export class AuthService {
     private readonly refreshTokensRepository: Repository<RefreshToken>,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
-  ) {}
+  ) {
+    if (this.configService.get<string>('NODE_ENV') === 'production') {
+      const access = this.configService.get<string>('JWT_ACCESS_SECRET')?.trim();
+      const refresh = this.configService.get<string>('JWT_REFRESH_SECRET')?.trim();
+      if (
+        !access ||
+        !refresh ||
+        access.includes('replace-with') ||
+        refresh.includes('replace-with')
+      ) {
+        throw new Error(
+          'Production JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be explicitly configured.',
+        );
+      }
+    }
+  }
 
   async login(loginDto: LoginDto) {
     const email = loginDto.email.trim().toLowerCase();

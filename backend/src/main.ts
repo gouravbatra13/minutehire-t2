@@ -13,19 +13,21 @@ async function bootstrap() {
 
   app.setGlobalPrefix('api/v1');
 
+  const isProd = configService.get<string>('NODE_ENV') === 'production';
   const frontendUrl = configService.get<string>('FRONTEND_URL');
-  console.log('FRONTEND_URL:', frontendUrl);
-  
-  const allowedOrigins = [
-    'http://localhost:5173',
-    'http://localhost:5174',
-    ...(frontendUrl
-      ? frontendUrl
-          .split(',')
-          .map((origin) => origin.trim().replace(/\/+$/, ''))
-          .filter(Boolean)
-      : []),
-  ];
+  const configuredOrigins = frontendUrl
+    ? frontendUrl
+        .split(',')
+        .map((origin) => origin.trim().replace(/\/+$/, ''))
+        .filter(Boolean)
+    : [];
+
+  const allowedOrigins = Array.from(
+    new Set([
+      ...(isProd ? [] : ['http://localhost:5173', 'http://localhost:5174']),
+      ...configuredOrigins,
+    ]),
+  );
 
  app.enableCors({
     origin: (origin, callback) => {
