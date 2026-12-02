@@ -295,6 +295,7 @@ export default function AdminDashboard() {
                     <th className="px-4 py-3">Conversation</th>
                     <th className="px-4 py-3">User Request</th>
                     <th className="px-4 py-3">AI Response</th>
+                    <th className="px-4 py-3">Provider / Latency</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Timestamp</th>
                   </tr>
@@ -344,6 +345,21 @@ export default function AdminDashboard() {
                         <p className="text-slate-600 line-clamp-2">
                           {log.aiResponse || log.errorMessage || '—'}
                         </p>
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap text-xs text-slate-600">
+                        {log.provider ? (
+                          <div>
+                            <span className="font-semibold uppercase text-slate-800">
+                              {log.provider}
+                            </span>
+                            <p className="text-[11px] text-slate-400">
+                              {log.model || '—'}
+                              {log.latencyMs != null ? ` • ${log.latencyMs}ms` : ''}
+                            </p>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap">
                         {log.status === 'SUCCESS' ? (

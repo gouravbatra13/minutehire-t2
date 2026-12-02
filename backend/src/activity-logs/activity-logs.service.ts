@@ -15,6 +15,9 @@ export interface CreateActivityLogParams {
   aiResponse: string | null;
   status: ActivityStatus;
   errorMessage?: string | null;
+  provider?: string | null;
+  model?: string | null;
+  latencyMs?: number | null;
 }
 
 @Injectable()
@@ -37,6 +40,9 @@ export class ActivityLogsService {
       aiResponse: params.aiResponse,
       status: params.status,
       errorMessage: params.errorMessage ?? null,
+      provider: params.provider ?? null,
+      model: params.model ?? null,
+      latencyMs: params.latencyMs ?? null,
     });
     return this.logsRepository.save(log);
   }
@@ -93,6 +99,9 @@ export class ActivityLogsService {
         aiResponse: item.aiResponse,
         status: item.status,
         errorMessage: item.errorMessage,
+        provider: item.provider,
+        model: item.model,
+        latencyMs: item.latencyMs,
         createdAt: item.createdAt,
       })),
       meta: {
@@ -123,6 +132,9 @@ export class ActivityLogsService {
       aiResponse: log.aiResponse,
       status: log.status,
       errorMessage: log.errorMessage,
+      provider: log.provider,
+      model: log.model,
+      latencyMs: log.latencyMs,
       createdAt: log.createdAt,
     };
   }

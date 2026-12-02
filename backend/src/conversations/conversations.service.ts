@@ -133,8 +133,9 @@ export class ConversationsService {
       await this.conversationsRepository.save(conversation);
     }
 
+    const startedAt = Date.now();
     try {
-      const aiText = await this.aiService.generateResponse({
+      const aiResult = await this.aiService.generateResponse({
         role,
         userMessage: trimmedContent,
         history,
@@ -143,7 +144,9 @@ export class ConversationsService {
       const aiMessage = this.messagesRepository.create({
         conversationId,
         sender: MessageSender.AI,
-        content: aiText,
+        content: aiResult.text,
+        provider: aiResult.provider,
+        model: aiResult.model,
       });
       await this.messagesRepository.save(aiMessage);
 
@@ -157,8 +160,11 @@ export class ConversationsService {
         conversationId,
         role,
         userRequest: trimmedContent,
-        aiResponse: aiText,
+        aiResponse: aiResult.text,
         status: ActivityStatus.SUCCESS,
+        provider: aiResult.provider,
+        model: aiResult.model,
+        latencyMs: aiResult.latencyMs,
       });
 
       return {
@@ -178,6 +184,7 @@ export class ConversationsService {
         aiResponse: null,
         status: ActivityStatus.FAILED,
         errorMessage: errMsg,
+        latencyMs: Date.now() - startedAt,
       });
 
       throw error;

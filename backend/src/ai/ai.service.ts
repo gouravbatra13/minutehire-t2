@@ -4,9 +4,17 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GoogleGenerativeAI } from '@google/generative-ai';
 import { Role } from '../roles/role.enum';
-import { Message, MessageSender } from '../conversations/entities/message.entity';
+import { Message } from '../conversations/entities/message.entity';
+import {
+  AiGenerateResult,
+  AiProvider,
+  AiProviderError,
+  AiProviderName,
+} from './providers/ai-provider.interface';
+import { GeminiProvider } from './providers/gemini.provider';
+import { GroqProvider } from './providers/groq.provider';
+import { OpenRouterProvider } from './providers/openrouter.provider';
 
 const SYSTEM_PROMPTS: Record<Role, string> = {
   [Role.STUDENT]:
@@ -17,104 +25,197 @@ const SYSTEM_PROMPTS: Record<Role, string> = {
     'You are a helpful AI assistant for platform administrators.',
 };
 
+interface FallbackCandidate {
+  provider: AiProvider;
+  model: string;
+}
+
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
-  private readonly genAI: GoogleGenerativeAI | null;
-  private readonly modelName: string;
+  private readonly primaryProvider: AiProviderName;
+  private readonly fallbackEnabled: boolean;
+  private readonly requestTimeoutMs: number;
+  private readonly geminiModel: string;
+  private readonly geminiFallbackModel: string;
+  private readonly groqModel: string;
+  private readonly openRouterModel: string;
 
-  constructor(private readonly configService: ConfigService) {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY')?.trim();
-    this.modelName =
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly geminiProvider: GeminiProvider,
+    private readonly groqProvider: GroqProvider,
+    private readonly openRouterProvider: OpenRouterProvider,
+  ) {
+    const rawPrimary = (
+      this.configService.get<string>('AI_PRIMARY_PROVIDER') || 'gemini'
+    )
+      .trim()
+      .toLowerCase();
+    this.primaryProvider =
+      rawPrimary === 'groq' || rawPrimary === 'openrouter'
+        ? rawPrimary
+        : 'gemini';
+
+    const fallbackFlag = this.configService.get<string>('AI_FALLBACK_ENABLED');
+    this.fallbackEnabled = fallbackFlag === undefined ? true : fallbackFlag !== 'false';
+
+    const timeoutRaw = parseInt(
+      this.configService.get<string>('AI_REQUEST_TIMEOUT_MS') || '30000',
+      10,
+    );
+    this.requestTimeoutMs =
+      Number.isFinite(timeoutRaw) && timeoutRaw >= 500 ? timeoutRaw : 30000;
+
+    this.geminiModel =
       this.configService.get<string>('GEMINI_MODEL')?.trim() ||
-      'gemini-3.8-flash';
+      'gemini-flash-lite-latest';
+    this.geminiFallbackModel =
+      this.configService.get<string>('GEMINI_FALLBACK_MODEL')?.trim() ||
+      'gemini-3.1-flash-lite';
+    this.groqModel =
+      this.configService.get<string>('GROQ_MODEL')?.trim() ||
+      'llama-3.3-70b-versatile';
+    this.openRouterModel =
+      this.configService.get<string>('OPENROUTER_MODEL')?.trim() ||
+      'meta-llama/llama-3.3-70b-instruct:free';
 
-    if (apiKey && apiKey !== 'your-google-gemini-api-key') {
-      this.genAI = new GoogleGenerativeAI(apiKey);
-    } else {
-      this.genAI = null;
-      this.logger.warn(
-        'GEMINI_API_KEY is not configured. AI requests will fail until a valid key is set.',
-      );
+    const configuredProviders = [
+      this.geminiProvider.isConfigured() ? 'gemini' : null,
+      this.groqProvider.isConfigured() ? 'groq' : null,
+      this.openRouterProvider.isConfigured() ? 'openrouter' : null,
+    ].filter(Boolean);
+
+    this.logger.log(
+      `AI orchestration ready (primary=${this.primaryProvider}, fallbackEnabled=${this.fallbackEnabled}, timeoutMs=${this.requestTimeoutMs}, configured=[${configuredProviders.join(', ')}])`,
+    );
+  }
+
+  private buildCandidateChain(): FallbackCandidate[] {
+    const geminiCandidates: FallbackCandidate[] = [];
+    if (this.geminiProvider.isConfigured()) {
+      geminiCandidates.push({
+        provider: this.geminiProvider,
+        model: this.geminiModel,
+      });
+      if (
+        this.fallbackEnabled &&
+        this.geminiFallbackModel &&
+        this.geminiFallbackModel !== this.geminiModel
+      ) {
+        geminiCandidates.push({
+          provider: this.geminiProvider,
+          model: this.geminiFallbackModel,
+        });
+      }
     }
+
+    const groqCandidate: FallbackCandidate[] = this.groqProvider.isConfigured()
+      ? [{ provider: this.groqProvider, model: this.groqModel }]
+      : [];
+
+    const openRouterCandidate: FallbackCandidate[] =
+      this.openRouterProvider.isConfigured()
+        ? [{ provider: this.openRouterProvider, model: this.openRouterModel }]
+        : [];
+
+    if (!this.fallbackEnabled) {
+      if (this.primaryProvider === 'groq') return groqCandidate;
+      if (this.primaryProvider === 'openrouter') return openRouterCandidate;
+      return geminiCandidates.slice(0, 1);
+    }
+
+    if (this.primaryProvider === 'groq') {
+      return [...groqCandidate, ...geminiCandidates, ...openRouterCandidate];
+    }
+    if (this.primaryProvider === 'openrouter') {
+      return [...openRouterCandidate, ...geminiCandidates, ...groqCandidate];
+    }
+    return [...geminiCandidates, ...groqCandidate, ...openRouterCandidate];
+  }
+
+  private async sleepWithJitter(attempt: number): Promise<void> {
+    const baseMs = 250 * Math.pow(2, attempt);
+    const jitterMs = Math.floor(Math.random() * 150);
+    await new Promise((resolve) => setTimeout(resolve, baseMs + jitterMs));
   }
 
   async generateResponse(params: {
     role: Role;
     userMessage: string;
     history?: Message[];
-  }): Promise<string> {
-    if (!this.genAI) {
+  }): Promise<AiGenerateResult> {
+    const candidates = this.buildCandidateChain();
+    if (candidates.length === 0) {
       throw new ServiceUnavailableException(
-        'AI service is not configured. Please set a valid GEMINI_API_KEY on the server.',
+        'No AI provider is configured. Please set GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY.',
       );
     }
 
-    const systemInstruction = SYSTEM_PROMPTS[params.role] || SYSTEM_PROMPTS[Role.STUDENT];
-    const recentHistory = (params.history || []).slice(-10).map((msg) => ({
-      role: msg.sender === MessageSender.USER ? 'user' : 'model',
-      parts: [{ text: msg.content }],
-    }));
+    const systemInstruction =
+      SYSTEM_PROMPTS[params.role] || SYSTEM_PROMPTS[Role.STUDENT];
+    const history = params.history || [];
 
-    const modelsToTry = Array.from(
-      new Set([
-        this.modelName,
-        'gemini-flash-latest',
-        'gemini-3.7-flash',
-        'gemini-3.5-flash',
-      ]),
-    );
+    let lastError: AiProviderError | null = null;
 
-    let lastError: unknown;
-    for (const modelId of modelsToTry) {
-      try {
-        const model = this.genAI.getGenerativeModel({
-          model: modelId,
-          systemInstruction,
-        });
+    for (const candidate of candidates) {
+      // Allow 1 quick retry with exponential backoff + jitter for non-timeout transient errors (429/5xx)
+      const maxAttempts = 2;
 
-        const chat = model.startChat({
-          history: recentHistory,
-        });
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+          const result = await candidate.provider.generate({
+            role: params.role,
+            userMessage: params.userMessage,
+            systemInstruction,
+            history,
+            model: candidate.model,
+            timeoutMs: this.requestTimeoutMs,
+          });
 
-        const timeoutMs = 25000;
-        const result = await Promise.race([
-          chat.sendMessage(params.userMessage),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini API request timed out')), timeoutMs),
-          ),
-        ]);
+          this.logger.log(
+            `AI response succeeded (role=${params.role}, provider=${result.provider}, model=${result.model}, latencyMs=${result.latencyMs})`,
+          );
 
-        const responseText = result.response.text()?.trim();
-        if (!responseText) {
-          throw new Error('Gemini returned an empty response');
-        }
+          return result;
+        } catch (err) {
+          const providerErr =
+            err instanceof AiProviderError
+              ? err
+              : new AiProviderError(
+                  err instanceof Error ? err.message : 'Unknown AI error',
+                  {
+                    provider: candidate.provider.name,
+                    model: candidate.model,
+                    retryable: true,
+                  },
+                );
 
-        return responseText;
-      } catch (error) {
-        lastError = error;
-        const message =
-          error instanceof Error ? error.message : 'Unknown AI service error';
-        this.logger.warn(`Gemini model ${modelId} failed: ${message}`);
+          lastError = providerErr;
 
-        const isRetryable =
-          message.includes('503') ||
-          message.includes('404') ||
-          message.includes('high demand') ||
-          message.includes('overloaded');
-        if (!isRetryable) {
-          break;
+          this.logger.warn(
+            `AI attempt failed (role=${params.role}, provider=${providerErr.options.provider}, model=${providerErr.options.model}, attempt=${attempt + 1}/${maxAttempts}, status=${providerErr.options.statusCode || 'n/a'}): ${providerErr.message}`,
+          );
+
+          // Do not retry permanent 4xx errors or timeouts on the same candidate; move to next fallback
+          if (!providerErr.options.retryable || providerErr.options.isTimeout) {
+            break;
+          }
+
+          if (attempt + 1 < maxAttempts) {
+            await this.sleepWithJitter(attempt);
+          }
         }
       }
     }
 
-    const message =
-      lastError instanceof Error ? lastError.message : 'Unknown AI service error';
-    this.logger.error(`Gemini AI error: ${message}`);
+    this.logger.error(
+      `All configured AI providers failed (lastProvider=${lastError?.options.provider}, lastModel=${lastError?.options.model}): ${lastError?.message}`,
+    );
 
-    if (message.includes('timed out')) {
+    if (lastError?.options.isTimeout) {
       throw new ServiceUnavailableException(
-        'AI service timed out. Please try again in a moment.',
+        'AI service timed out across available providers. Please try again in a moment.',
       );
     }
 

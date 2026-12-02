@@ -399,7 +399,7 @@ export default function VoiceWorkspace({
               </div>
               <div className="bg-slate-100 border border-slate-200/70 rounded-2xl px-4 py-3 text-sm text-slate-600 flex items-center gap-2">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                <span>Gemini AI is thinking...</span>
+                <span>Generating AI response...</span>
               </div>
             </div>
           )}

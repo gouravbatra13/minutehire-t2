@@ -50,6 +50,15 @@ export class ActivityLog {
   @Column({ type: 'text', nullable: true })
   errorMessage: string | null;
 
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  provider: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  model: string | null;
+
+  @Column({ type: 'int', nullable: true })
+  latencyMs: number | null;
+
   @Index()
   @CreateDateColumn()
   createdAt: Date;

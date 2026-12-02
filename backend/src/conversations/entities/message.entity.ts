@@ -29,6 +29,12 @@ export class Message {
   @Column({ type: 'text' })
   content: string;
 
+  @Column({ type: 'varchar', length: 40, nullable: true })
+  provider: string | null;
+
+  @Column({ type: 'varchar', length: 120, nullable: true })
+  model: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

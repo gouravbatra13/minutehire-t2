@@ -19,9 +19,12 @@ describe('MinuteHire Task 2 (E2E)', () => {
 
   beforeAll(async () => {
     aiServiceMock = {
-      generateResponse: jest.fn(async ({ role, userMessage }) => {
-        return `[Mocked Gemini ${role} Reply] Answer to: ${userMessage}`;
-      }),
+      generateResponse: jest.fn(async ({ role, userMessage }) => ({
+        text: `[Mocked Gemini ${role} Reply] Answer to: ${userMessage}`,
+        provider: 'gemini',
+        model: 'gemini-flash-lite-latest',
+        latencyMs: 42,
+      })),
     };
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
